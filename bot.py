@@ -1,0 +1,984 @@
+"""Telegram GitHub Manager Bot (aiogram 3) with premium emoji support."""
+import asyncio
+import html
+import io
+import logging
+import os
+import re
+import zipfile
+from datetime import datetime
+
+from aiogram import BaseMiddleware, Bot, Dispatcher, F, Router
+from aiogram.client.default import DefaultBotProperties
+from aiogram.enums import ParseMode
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.filters import Command, CommandStart, StateFilter
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.types import (
+    BufferedInputFile,
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+)
+from dotenv import load_dotenv
+
+import storage
+from emoji import e, icon, strip_premium
+from github_api import GitHub, GitHubError
+
+load_dotenv()
+logging.basicConfig(level=logging.INFO)
+
+BOT_TOKEN = os.environ["BOT_TOKEN"]
+ALLOWED = {int(x) for x in os.getenv("ALLOWED_USERS", "").replace(" ", "").split(",") if x}
+TG_MAX_DOWNLOAD = 20 * 1024 * 1024  # Bot API limit for getFile
+MAX_FILES = 3000
+MAX_TOTAL = 60 * 1024 * 1024
+PAGE = 8
+LIST_PAGE = 16
+
+router = Router()
+CTX: dict[int, dict] = {}  # per-user working context
+FLAGS = {"emoji": True, "icons": os.getenv("BUTTON_ICONS", "1") == "1"}
+
+
+def ctx(uid: int) -> dict:
+    return CTX.setdefault(uid, {})
+
+
+# ------------------------------------------------------------------ UI helpers
+class Kb:
+    def __init__(self):
+        self.rows: list[list[dict]] = []
+
+    def row(self, *btns):
+        self.rows.append(list(btns))
+        return self
+
+    def build(self, icons=True) -> InlineKeyboardMarkup:
+        out = []
+        for r in self.rows:
+            line = []
+            for b in r:
+                kw = {"text": b["text"]}
+                if b.get("url"):
+                    kw["url"] = b["url"]
+                else:
+                    kw["callback_data"] = b["cb"]
+                if icons and b.get("icon"):
+                    kw["icon_custom_emoji_id"] = b["icon"]
+                line.append(InlineKeyboardButton(**kw))
+            out.append(line)
+        return InlineKeyboardMarkup(inline_keyboard=out)
+
+
+def B(text, cb=None, ic=None, url=None):
+    return {"text": text, "cb": cb, "icon": icon(ic) if ic else None, "url": url}
+
+
+async def show(ev, text, kb: Kb | None = None, new=False):
+    """Edit (callback) or send (message); degrades gracefully if premium
+    emoji / button icons are not allowed for this bot."""
+    msg = ev.message if isinstance(ev, CallbackQuery) else ev
+    editing = isinstance(ev, CallbackQuery) and not new
+    for _ in range(4):
+        t = text if FLAGS["emoji"] else strip_premium(text)
+        markup = kb.build(FLAGS["icons"]) if kb else None
+        try:
+            if editing:
+                await msg.edit_text(t, reply_markup=markup)
+            else:
+                await msg.answer(t, reply_markup=markup)
+            return
+        except TelegramBadRequest as ex:
+            s = str(ex).lower()
+            if "not modified" in s:
+                return
+            if editing and ("no text in the message" in s or "can't be edited" in s):
+                editing = False
+                continue
+            if "icon" in s and FLAGS["icons"]:
+                FLAGS["icons"] = False
+                continue
+            if ("emoji" in s or "entit" in s) and FLAGS["emoji"]:
+                FLAGS["emoji"] = False
+                continue
+            raise
+
+
+def esc(x) -> str:
+    return html.escape(str(x))
+
+
+def err_text(ex: Exception) -> str:
+    if isinstance(ex, GitHubError):
+        hint = ""
+        if ex.status == 401:
+            hint = "\nToken invalid/expired hai. /start → Account se naya token do."
+        elif ex.status == 403:
+            hint = "\nToken ke paas permission nahi hai (repo / delete_repo scope?) ya rate limit."
+        elif ex.status == 404:
+            hint = "\nNot found (ya token ko access nahi)."
+        elif ex.status == 422:
+            hint = "\nValidation error (naam already exist / invalid)."
+        return f"{e('alarm')} <b>GitHub error</b>\n<code>{esc(ex.message)}</code>{hint}"
+    return f"{e('alarm')} <b>Error</b>\n<code>{esc(ex)}</code>"
+
+
+def gh_for(uid: int) -> GitHub | None:
+    t = storage.get_token(uid)
+    return GitHub(t) if t else None
+
+
+async def need_gh(ev) -> GitHub | None:
+    g = gh_for(ev.from_user.id)
+    if not g:
+        await show(
+            ev,
+            f"{e('lock')} Pehle GitHub token add karo.",
+            Kb().row(B("Add token", "login", "lock")),
+            new=True,
+        )
+    return g
+
+
+# ------------------------------------------------------------------ states
+class S(StatesGroup):
+    token = State()
+    new_name = State()
+    new_desc = State()
+    collect = State()
+    edit_file = State()
+    new_file_name = State()
+    new_file_text = State()
+    rename = State()
+    describe = State()
+    confirm_delete = State()
+
+
+# ------------------------------------------------------------------ access control
+class Access(BaseMiddleware):
+    async def __call__(self, handler, event, data):
+        user = data.get("event_from_user")
+        if ALLOWED and (not user or user.id not in ALLOWED):
+            if user:
+                await data["bot"].send_message(user.id, "⛔ Access denied.")
+            return
+        return await handler(event, data)
+
+
+# ------------------------------------------------------------------ home / account
+async def home(ev):
+    uid = ev.from_user.id
+    login = storage.get_login(uid)
+    kb = Kb()
+    if login:
+        text = (
+            f"{e('bolt')} <b>GitHub Control Panel</b>\n\n"
+            f"{e('user')} Account: <code>{esc(login)}</code>\n"
+            f"{e('spark')} Repos create karo, zip/files upload karo, purane repos edit karo — sab yahin se."
+        )
+        kb.row(B("📂 My Repos", "rp:1", "case"), B("Naya Repo", "nr", "new"))
+        kb.row(B("Account", "acc", "gear"), B("Help", "help", "bulb"))
+    else:
+        text = (
+            f"{e('wave')} <b>Welcome!</b>\n\n"
+            f"{e('lock')} Shuru karne ke liye apna GitHub token add karo."
+        )
+        kb.row(B("Add GitHub Token", "login", "lock"))
+        kb.row(B("Help", "help", "bulb"))
+    await show(ev, text, kb)
+
+
+@router.message(CommandStart())
+async def cmd_start(m: Message, state: FSMContext):
+    await state.clear()
+    await home(m)
+
+
+@router.callback_query(F.data == "home")
+async def cb_home(c: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await c.answer()
+    await home(c)
+
+
+@router.message(Command("cancel"))
+async def cmd_cancel(m: Message, state: FSMContext):
+    await state.clear()
+    await show(m, f"{e('ok')} Cancelled.", Kb().row(B("🏠 Home", "home")))
+
+
+@router.callback_query(F.data == "help")
+async def cb_help(c: CallbackQuery):
+    await c.answer()
+    text = (
+        f"{e('bulb')} <b>Help</b>\n\n"
+        "<b>Token kaise banaye?</b>\n"
+        "GitHub → Settings → Developer settings → Personal access tokens.\n"
+        "• Classic token: scopes <code>repo</code> (+ <code>delete_repo</code> agar repo delete karna ho)\n"
+        "• Fine-grained: Contents (R/W), Administration (R/W), Metadata\n\n"
+        "<b>Upload:</b> zip ya files bhejo. Caption mein path likho (e.g. <code>src/app.py</code>) "
+        "to file usi path par jayegi. Zip automatically extract hoti hai.\n\n"
+        "<b>Commands:</b> /start /cancel\n"
+        f"{e('warn')} Telegram bot sirf 20MB tak ki file download kar sakta hai."
+    )
+    await show(c, text, Kb().row(B("🏠 Home", "home")))
+
+
+@router.callback_query(F.data == "acc")
+async def cb_acc(c: CallbackQuery):
+    await c.answer()
+    login = storage.get_login(c.from_user.id)
+    kb = (
+        Kb()
+        .row(B("Token change", "login", "lock"), B("Logout", "logout", "no"))
+        .row(B("🏠 Home", "home"))
+    )
+    await show(c, f"{e('user')} <b>Account</b>\nLogin: <code>{esc(login)}</code>", kb)
+
+
+@router.callback_query(F.data == "logout")
+async def cb_logout(c: CallbackQuery):
+    storage.delete_token(c.from_user.id)
+    CTX.pop(c.from_user.id, None)
+    await c.answer("Token delete ho gaya")
+    await home(c)
+
+
+@router.callback_query(F.data == "login")
+async def cb_login(c: CallbackQuery, state: FSMContext):
+    await c.answer()
+    await state.set_state(S.token)
+    await show(
+        c,
+        f"{e('lock')} <b>GitHub token bhejo</b>\n\n"
+        "<code>ghp_...</code> ya <code>github_pat_...</code>\n"
+        "Message verify hote hi chat se delete kar diya jayega aur token encrypted store hoga.\n\n/cancel",
+        new=True,
+    )
+
+
+@router.message(StateFilter(S.token), F.text)
+async def got_token(m: Message, state: FSMContext):
+    token = m.text.strip()
+    try:
+        await m.delete()
+    except Exception:
+        pass
+    try:
+        me = await GitHub(token).me()
+    except Exception as ex:
+        await show(m, err_text(ex) + "\n\nDobara token bhejo ya /cancel.")
+        return
+    storage.save_token(m.from_user.id, token, me["login"])
+    CTX.pop(m.from_user.id, None)
+    await state.clear()
+    await show(m, f"{e('ok')} Login ho gaya: <code>{esc(me['login'])}</code>")
+    await home(m)
+
+
+# ------------------------------------------------------------------ repo list
+@router.callback_query(F.data.startswith("rp:"))
+async def cb_repos(c: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await c.answer()
+    g = await need_gh(c)
+    if not g:
+        return
+    page = int(c.data.split(":")[1])
+    try:
+        repos = await g.list_repos(page, PAGE)
+    except Exception as ex:
+        return await show(c, err_text(ex), Kb().row(B("🏠 Home", "home")))
+    cx = ctx(c.from_user.id)
+    cx["repos"] = repos
+    kb = Kb()
+    for i, r in enumerate(repos):
+        kb.row(B(("🔒 " if r["private"] else "🌐 ") + r["full_name"], f"ro:{i}"))
+    nav = []
+    if page > 1:
+        nav.append(B("⬅️ Prev", f"rp:{page-1}"))
+    if len(repos) == PAGE:
+        nav.append(B("Next ➡️", f"rp:{page+1}"))
+    if nav:
+        kb.row(*nav)
+    kb.row(B("Naya Repo", "nr", "new"), B("🏠 Home", "home"))
+    text = f"{e('case')} <b>Your repositories</b> (page {page})" + ("" if repos else "\n\nKoi repo nahi mila.")
+    await show(c, text, kb)
+
+
+@router.callback_query(F.data.startswith("ro:"))
+async def cb_open_repo(c: CallbackQuery, state: FSMContext):
+    await state.clear()
+    cx = ctx(c.from_user.id)
+    try:
+        r = cx["repos"][int(c.data.split(":")[1])]
+    except (KeyError, IndexError):
+        await c.answer("Session expire, repos dobara kholo", show_alert=True)
+        return
+    cx.update(repo=r["full_name"], branch=r["default_branch"], path="")
+    await c.answer()
+    await repo_menu(c)
+
+
+async def repo_menu(ev):
+    uid = ev.from_user.id
+    cx = ctx(uid)
+    g = await need_gh(ev)
+    if not g:
+        return
+    try:
+        r = await g.get_repo(cx["repo"])
+    except Exception as ex:
+        return await show(ev, err_text(ex), Kb().row(B("🏠 Home", "home")))
+    cx["private"] = r["private"]
+    cx["default_branch"] = r["default_branch"]
+    cx["url"] = r["html_url"]
+    text = (
+        f"{e('case')} <b>{esc(r['full_name'])}</b>\n"
+        f"{esc(r['description'] or '— no description —')}\n\n"
+        f"{'🔒 Private' if r['private'] else '🌐 Public'}  •  "
+        f"{e('star')} {r['stargazers_count']}  •  🍴 {r['forks_count']}\n"
+        f"🌿 Branch: <code>{esc(cx['branch'])}</code>  •  {esc(r.get('language') or '-')}\n"
+        f"🕒 Updated: {esc(r['pushed_at'] or r['updated_at'])}"
+    )
+    kb = (
+        Kb()
+        .row(B("📁 Files", "fb0", "case"), B("⬆️ Upload", "up", "up"))
+        .row(B("📝 New file", "nf", "spark"), B("🌿 Branches", "br"), B("🧾 Commits", "cm"))
+        .row(B("Edit info", "ed", "gear"), B("📦 ZIP", "zip", "down"))
+        .row(B("Open on GitHub", url=r["html_url"], ic="link"), B("🗑 Delete", "rdel", "bomb"))
+        .row(B("⬅️ Repos", "rp:1"), B("🏠 Home", "home"))
+    )
+    await show(ev, text, kb)
+
+
+@router.callback_query(F.data == "rm")
+async def cb_rm(c: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await c.answer()
+    await repo_menu(c)
+
+
+# ------------------------------------------------------------------ file browser
+def _sorted_items(items):
+    return sorted(items, key=lambda x: (x["type"] != "dir", x["name"].lower()))
+
+
+async def browse(ev, page=0):
+    uid = ev.from_user.id
+    cx = ctx(uid)
+    g = await need_gh(ev)
+    if not g:
+        return
+    try:
+        items = await g.contents(cx["repo"], cx["path"], cx["branch"])
+    except Exception as ex:
+        return await show(ev, err_text(ex), Kb().row(B("⬅️ Repo", "rm")))
+    if not isinstance(items, list):
+        items = [items]
+    items = _sorted_items(items)
+    cx["items"] = items
+    cx["page"] = page
+    chunk = items[page * LIST_PAGE : (page + 1) * LIST_PAGE]
+    kb = Kb()
+    for i, it in enumerate(chunk, start=page * LIST_PAGE):
+        kb.row(B(("📁 " if it["type"] == "dir" else "📄 ") + it["name"], f"fi:{i}"))
+    nav = []
+    if page > 0:
+        nav.append(B("⬅️", f"pg:{page-1}"))
+    if (page + 1) * LIST_PAGE < len(items):
+        nav.append(B("➡️", f"pg:{page+1}"))
+    if nav:
+        kb.row(*nav)
+    kb.row(B("⬆️ Upload here", "up", "up"), B("📝 New file", "nf", "spark"))
+    if cx["path"]:
+        kb.row(B("🔼 Up", "fup"), B("⬅️ Repo", "rm"))
+    else:
+        kb.row(B("⬅️ Repo", "rm"))
+    where = "/" + cx["path"]
+    await show(
+        ev,
+        f"{e('case')} <b>{esc(cx['repo'])}</b>\n📍 <code>{esc(where)}</code> "
+        f"(🌿 {esc(cx['branch'])})  •  {len(items)} items",
+        kb,
+    )
+
+
+@router.callback_query(F.data == "fb0")
+async def cb_fb0(c: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await c.answer()
+    ctx(c.from_user.id)["path"] = ""
+    await browse(c)
+
+
+@router.callback_query(F.data == "fup")
+async def cb_fup(c: CallbackQuery):
+    await c.answer()
+    cx = ctx(c.from_user.id)
+    cx["path"] = cx["path"].rsplit("/", 1)[0] if "/" in cx["path"] else ""
+    await browse(c)
+
+
+@router.callback_query(F.data.startswith("pg:"))
+async def cb_pg(c: CallbackQuery):
+    await c.answer()
+    await browse(c, int(c.data.split(":")[1]))
+
+
+@router.callback_query(F.data == "fl")
+async def cb_fl(c: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await c.answer()
+    await browse(c, ctx(c.from_user.id).get("page", 0))
+
+
+@router.callback_query(F.data.startswith("fi:"))
+async def cb_item(c: CallbackQuery):
+    cx = ctx(c.from_user.id)
+    try:
+        it = cx["items"][int(c.data.split(":")[1])]
+    except (KeyError, IndexError):
+        return await c.answer("Session expire. Repo dobara kholo.", show_alert=True)
+    await c.answer()
+    if it["type"] == "dir":
+        cx["path"] = it["path"]
+        return await browse(c)
+    cx["file"] = it["path"]
+    g = await need_gh(c)
+    if not g:
+        return
+    try:
+        sha, data = await g.get_file(cx["repo"], it["path"], cx["branch"])
+    except Exception as ex:
+        return await show(c, err_text(ex), Kb().row(B("⬅️ Back", "fl")))
+    cx["file_sha"] = sha
+    try:
+        preview = data.decode("utf-8")
+        is_text = True
+    except UnicodeDecodeError:
+        preview, is_text = "", False
+    body = (
+        f"<pre>{esc(preview[:1500])}{'…' if len(preview) > 1500 else ''}</pre>"
+        if is_text
+        else "<i>Binary file — preview available nahi.</i>"
+    )
+    kb = Kb()
+    if is_text:
+        kb.row(B("✏️ Edit", "fe", "spark"), B("⬇️ Download", "fx", "down"))
+    else:
+        kb.row(B("⬇️ Download", "fx", "down"), B("♻️ Replace", "fe"))
+    kb.row(B("🗑 Delete file", "fd", "no"), B("⬅️ Back", "fl"))
+    await show(
+        c,
+        f"📄 <b>{esc(it['path'])}</b>  •  {len(data)} bytes\n{body}",
+        kb,
+    )
+
+
+@router.callback_query(F.data == "fx")
+async def cb_fx(c: CallbackQuery):
+    cx = ctx(c.from_user.id)
+    g = await need_gh(c)
+    if not g:
+        return
+    await c.answer("Bhej raha hoon…")
+    try:
+        _, data = await g.get_file(cx["repo"], cx["file"], cx["branch"])
+        await c.message.answer_document(BufferedInputFile(data, cx["file"].rsplit("/", 1)[-1]))
+    except Exception as ex:
+        await show(c, err_text(ex), new=True)
+
+
+@router.callback_query(F.data == "fd")
+async def cb_fd(c: CallbackQuery):
+    await c.answer()
+    cx = ctx(c.from_user.id)
+    kb = Kb().row(B("Haan, delete", "fdy", "bomb"), B("Cancel", "fl"))
+    await show(c, f"{e('warn')} <b>Delete?</b>\n<code>{esc(cx['file'])}</code>", kb)
+
+
+@router.callback_query(F.data == "fdy")
+async def cb_fdy(c: CallbackQuery):
+    cx = ctx(c.from_user.id)
+    g = await need_gh(c)
+    if not g:
+        return
+    await c.answer()
+    try:
+        await g.delete_file(
+            cx["repo"], cx["file"], cx["file_sha"], f"Delete {cx['file']} via Telegram bot", cx["branch"]
+        )
+    except Exception as ex:
+        return await show(c, err_text(ex), Kb().row(B("⬅️ Back", "fl")))
+    await show(c, f"{e('ok')} Deleted <code>{esc(cx['file'])}</code>", Kb().row(B("⬅️ Files", "fl")))
+
+
+# ---- edit a file (text message OR replacement document)
+@router.callback_query(F.data == "fe")
+async def cb_fe(c: CallbackQuery, state: FSMContext):
+    await c.answer()
+    await state.set_state(S.edit_file)
+    await show(
+        c,
+        f"{e('spark')} <b>Edit:</b> <code>{esc(ctx(c.from_user.id)['file'])}</code>\n\n"
+        "Naya poora content <b>text message</b> mein bhejo, ya replacement <b>file</b> upload karo.\n/cancel",
+        new=True,
+    )
+
+
+@router.message(StateFilter(S.edit_file), F.text | F.document)
+async def got_edit(m: Message, state: FSMContext, bot: Bot):
+    cx = ctx(m.from_user.id)
+    g = await need_gh(m)
+    if not g:
+        return
+    if m.document:
+        if (m.document.file_size or 0) > TG_MAX_DOWNLOAD:
+            return await show(m, f"{e('no')} File 20MB se badi hai.")
+        buf = await bot.download(m.document, destination=io.BytesIO())
+        data = buf.getvalue()
+    else:
+        data = m.text.encode()
+    try:
+        await g.put_file(
+            cx["repo"], cx["file"], data, f"Update {cx['file']} via Telegram bot", cx["branch"], cx.get("file_sha")
+        )
+    except Exception as ex:
+        return await show(m, err_text(ex))
+    await state.clear()
+    await show(m, f"{e('ok')} <b>Updated</b> <code>{esc(cx['file'])}</code>", Kb().row(B("⬅️ Files", "fl"), B("Repo", "rm")))
+
+
+# ---- new text file
+@router.callback_query(F.data == "nf")
+async def cb_nf(c: CallbackQuery, state: FSMContext):
+    await c.answer()
+    await state.set_state(S.new_file_name)
+    cx = ctx(c.from_user.id)
+    base = cx.get("path", "")
+    await show(
+        c,
+        f"{e('new')} <b>New file</b>\nFile ka naam/path bhejo (e.g. <code>README.md</code> ya <code>src/main.py</code>).\n"
+        f"Current folder: <code>/{esc(base)}</code>\n/cancel",
+        new=True,
+    )
+
+
+@router.message(StateFilter(S.new_file_name), F.text)
+async def got_nf_name(m: Message, state: FSMContext):
+    cx = ctx(m.from_user.id)
+    name = m.text.strip().strip("/")
+    if not name or ".." in name.split("/"):
+        return await show(m, f"{e('no')} Invalid path.")
+    cx["new_file"] = f"{cx.get('path','')}/{name}".strip("/") if "/" not in name else name
+    await state.set_state(S.new_file_text)
+    await show(m, f"{e('pin')} <code>{esc(cx['new_file'])}</code>\nAb content bhejo (text ya file).")
+
+
+@router.message(StateFilter(S.new_file_text), F.text | F.document)
+async def got_nf_text(m: Message, state: FSMContext, bot: Bot):
+    cx = ctx(m.from_user.id)
+    g = await need_gh(m)
+    if not g:
+        return
+    if m.document:
+        buf = await bot.download(m.document, destination=io.BytesIO())
+        data = buf.getvalue()
+    else:
+        data = m.text.encode()
+    try:
+        await g.put_file(cx["repo"], cx["new_file"], data, f"Add {cx['new_file']} via Telegram bot", cx["branch"])
+    except Exception as ex:
+        return await show(m, err_text(ex))
+    await state.clear()
+    await show(m, f"{e('ok')} Created <code>{esc(cx['new_file'])}</code>", Kb().row(B("⬅️ Repo", "rm")))
+
+
+# ------------------------------------------------------------------ branches / commits
+@router.callback_query(F.data == "br")
+async def cb_br(c: CallbackQuery):
+    await c.answer()
+    g = await need_gh(c)
+    if not g:
+        return
+    cx = ctx(c.from_user.id)
+    try:
+        brs = await g.branches(cx["repo"])
+    except Exception as ex:
+        return await show(c, err_text(ex), Kb().row(B("⬅️ Repo", "rm")))
+    cx["branches"] = [b["name"] for b in brs]
+    kb = Kb()
+    for i, b in enumerate(cx["branches"]):
+        kb.row(B(("✅ " if b == cx["branch"] else "🌿 ") + b, f"bs:{i}"))
+    kb.row(B("⬅️ Repo", "rm"))
+    await show(c, f"{e('bolt')} <b>Branch chuno</b> (edits isi branch par commit honge)", kb)
+
+
+@router.callback_query(F.data.startswith("bs:"))
+async def cb_bs(c: CallbackQuery):
+    cx = ctx(c.from_user.id)
+    try:
+        cx["branch"] = cx["branches"][int(c.data.split(":")[1])]
+    except (KeyError, IndexError):
+        return await c.answer("Expired", show_alert=True)
+    cx["path"] = ""
+    await c.answer(f"Branch: {cx['branch']}")
+    await repo_menu(c)
+
+
+@router.callback_query(F.data == "cm")
+async def cb_cm(c: CallbackQuery):
+    await c.answer()
+    g = await need_gh(c)
+    if not g:
+        return
+    cx = ctx(c.from_user.id)
+    try:
+        cs = await g.commits(cx["repo"], cx["branch"])
+    except Exception as ex:
+        return await show(c, err_text(ex), Kb().row(B("⬅️ Repo", "rm")))
+    lines = []
+    for x in cs:
+        msg = x["commit"]["message"].splitlines()[0][:60]
+        lines.append(f"• <code>{x['sha'][:7]}</code> {esc(msg)}")
+    await show(
+        c,
+        f"{e('chat')} <b>Latest commits</b> (🌿 {esc(cx['branch'])})\n\n" + "\n".join(lines),
+        Kb().row(B("⬅️ Repo", "rm")),
+    )
+
+
+# ------------------------------------------------------------------ repo settings
+@router.callback_query(F.data == "ed")
+async def cb_ed(c: CallbackQuery):
+    await c.answer()
+    cx = ctx(c.from_user.id)
+    kb = (
+        Kb()
+        .row(B("✏️ Rename", "rn"), B("📝 Description", "ds"))
+        .row(B("Make Public" if cx.get("private") else "Make Private", "vis", "lock"))
+        .row(B("⬅️ Repo", "rm"))
+    )
+    await show(c, f"{e('gear')} <b>Edit info</b> — <code>{esc(cx['repo'])}</code>", kb)
+
+
+@router.callback_query(F.data == "rn")
+async def cb_rn(c: CallbackQuery, state: FSMContext):
+    await c.answer()
+    await state.set_state(S.rename)
+    await show(c, f"{e('pin')} Naya repo naam bhejo.\n/cancel", new=True)
+
+
+NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
+
+
+@router.message(StateFilter(S.rename), F.text)
+async def got_rename(m: Message, state: FSMContext):
+    name = m.text.strip()
+    if not NAME_RE.match(name):
+        return await show(m, f"{e('no')} Sirf letters, numbers, <code>. _ -</code> allowed.")
+    g = await need_gh(m)
+    cx = ctx(m.from_user.id)
+    try:
+        r = await g.update_repo(cx["repo"], name=name)
+    except Exception as ex:
+        return await show(m, err_text(ex))
+    cx["repo"] = r["full_name"]
+    await state.clear()
+    await show(m, f"{e('ok')} Renamed → <code>{esc(r['full_name'])}</code>", Kb().row(B("⬅️ Repo", "rm")))
+
+
+@router.callback_query(F.data == "ds")
+async def cb_ds(c: CallbackQuery, state: FSMContext):
+    await c.answer()
+    await state.set_state(S.describe)
+    await show(c, f"{e('pin')} Nayi description bhejo (<code>-</code> = khali).\n/cancel", new=True)
+
+
+@router.message(StateFilter(S.describe), F.text)
+async def got_desc(m: Message, state: FSMContext):
+    g = await need_gh(m)
+    cx = ctx(m.from_user.id)
+    text = "" if m.text.strip() == "-" else m.text.strip()[:350]
+    try:
+        await g.update_repo(cx["repo"], description=text)
+    except Exception as ex:
+        return await show(m, err_text(ex))
+    await state.clear()
+    await show(m, f"{e('ok')} Description updated.", Kb().row(B("⬅️ Repo", "rm")))
+
+
+@router.callback_query(F.data == "vis")
+async def cb_vis(c: CallbackQuery):
+    g = await need_gh(c)
+    if not g:
+        return
+    cx = ctx(c.from_user.id)
+    try:
+        r = await g.update_repo(cx["repo"], private=not cx.get("private"))
+    except Exception as ex:
+        await c.answer()
+        return await show(c, err_text(ex), Kb().row(B("⬅️ Repo", "rm")))
+    await c.answer("Visibility changed")
+    cx["private"] = r["private"]
+    await repo_menu(c)
+
+
+@router.callback_query(F.data == "zip")
+async def cb_zip(c: CallbackQuery):
+    g = await need_gh(c)
+    if not g:
+        return
+    cx = ctx(c.from_user.id)
+    await c.answer("ZIP ban rahi hai…")
+    try:
+        data = await g.zipball(cx["repo"], cx["branch"])
+    except Exception as ex:
+        return await show(c, err_text(ex), new=True)
+    if len(data) > 49 * 1024 * 1024:
+        return await show(c, f"{e('no')} ZIP 50MB se badi hai, Telegram se nahi bheji ja sakti.", new=True)
+    name = cx["repo"].split("/")[-1] + f"-{cx['branch']}.zip"
+    await c.message.answer_document(BufferedInputFile(data, name))
+
+
+@router.callback_query(F.data == "rdel")
+async def cb_rdel(c: CallbackQuery, state: FSMContext):
+    await c.answer()
+    cx = ctx(c.from_user.id)
+    await state.set_state(S.confirm_delete)
+    await show(
+        c,
+        f"{e('bomb')} <b>REPO DELETE</b>\n<code>{esc(cx['repo'])}</code>\n\n"
+        f"{e('warn')} Ye permanent hai. Confirm karne ke liye repo ka <b>poora naam</b> type karo "
+        f"(<code>{esc(cx['repo'])}</code>).\n/cancel",
+        new=True,
+    )
+
+
+@router.message(StateFilter(S.confirm_delete), F.text)
+async def got_del(m: Message, state: FSMContext):
+    cx = ctx(m.from_user.id)
+    if m.text.strip() != cx["repo"]:
+        return await show(m, f"{e('no')} Naam match nahi hua. /cancel se wapas jao.")
+    g = await need_gh(m)
+    try:
+        await g.delete_repo(cx["repo"])
+    except Exception as ex:
+        return await show(m, err_text(ex))
+    await state.clear()
+    await show(m, f"{e('skull')} Deleted <code>{esc(cx['repo'])}</code>", Kb().row(B("📂 Repos", "rp:1")))
+
+
+# ------------------------------------------------------------------ new repo wizard
+@router.callback_query(F.data == "nr")
+async def cb_nr(c: CallbackQuery, state: FSMContext):
+    await c.answer()
+    if not await need_gh(c):
+        return
+    await state.set_state(S.new_name)
+    await show(
+        c,
+        f"{e('new')} <b>Naya repository</b>\nRepo ka naam bhejo (e.g. <code>my-project</code>).\n/cancel",
+        new=True,
+    )
+
+
+@router.message(StateFilter(S.new_name), F.text)
+async def got_new_name(m: Message, state: FSMContext):
+    name = m.text.strip()
+    if not NAME_RE.match(name):
+        return await show(m, f"{e('no')} Sirf letters, numbers, <code>. _ -</code> allowed. Dobara bhejo.")
+    ctx(m.from_user.id)["new"] = {"name": name}
+    await state.set_state(S.new_desc)
+    await show(m, f"{e('pin')} Description bhejo (ya <code>-</code> skip ke liye).")
+
+
+@router.message(StateFilter(S.new_desc), F.text)
+async def got_new_desc(m: Message, state: FSMContext):
+    d = "" if m.text.strip() == "-" else m.text.strip()[:350]
+    ctx(m.from_user.id)["new"]["desc"] = d
+    await state.clear()
+    kb = Kb().row(B("🔒 Private", "nv:1", "lock"), B("🌐 Public", "nv:0", "globe"))
+    await show(m, f"{e('gear')} Visibility chuno:", kb)
+
+
+@router.callback_query(F.data.startswith("nv:"))
+async def cb_nv(c: CallbackQuery, state: FSMContext):
+    await c.answer()
+    cx = ctx(c.from_user.id)
+    if "new" not in cx:
+        return await show(c, "Session expire. /start")
+    cx["new"]["private"] = c.data.endswith("1")
+    cx["collect"] = {"mode": "new", "files": {}, "dir": ""}
+    await state.set_state(S.collect)
+    kb = Kb().row(B("Sirf empty repo banao", "cdone:m", "ok"), B("Cancel", "ccancel", "no"))
+    await show(
+        c,
+        f"{e('up')} <b>Files / ZIP bhejo</b>\n"
+        "Zip, ya ek-ek karke files bhej sakte ho (caption = destination path).\n"
+        "Jab ho jaye to <b>Done</b> dabao.",
+        kb,
+        new=True,
+    )
+
+
+# ------------------------------------------------------------------ upload to existing repo
+@router.callback_query(F.data == "up")
+async def cb_up(c: CallbackQuery, state: FSMContext):
+    await c.answer()
+    cx = ctx(c.from_user.id)
+    cx["collect"] = {"mode": "existing", "files": {}, "dir": cx.get("path", "")}
+    await state.set_state(S.collect)
+    kb = Kb().row(B("Cancel", "ccancel", "no"))
+    await show(
+        c,
+        f"{e('up')} <b>Upload → {esc(cx['repo'])}</b>\n"
+        f"📍 Folder: <code>/{esc(cx['collect']['dir'])}</code>  (🌿 {esc(cx['branch'])})\n\n"
+        "ZIP ya files bhejo. Zip extract hoke repo mein merge hoti hai. "
+        "File caption mein path do to wahin jayegi.\n"
+        "Jab ho jaye to <b>Done</b> dabao.",
+        kb,
+        new=True,
+    )
+
+
+def extract_zip(data: bytes) -> dict[str, bytes]:
+    files: dict[str, bytes] = {}
+    total = 0
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        entries = []
+        for info in z.infolist():
+            if info.is_dir():
+                continue
+            parts = [p for p in info.filename.replace("\\", "/").split("/") if p not in ("", ".")]
+            if not parts or ".." in parts or ".git" in parts or parts[0] == "__MACOSX":
+                continue
+            if parts[-1] in (".DS_Store", "Thumbs.db"):
+                continue
+            entries.append((info, parts))
+        if len(entries) > MAX_FILES:
+            raise ValueError(f"Zip mein {len(entries)} files hain (max {MAX_FILES}).")
+        if entries and all(len(p) > 1 for _, p in entries) and len({p[0] for _, p in entries}) == 1:
+            entries = [(i, p[1:]) for i, p in entries]  # strip single top-level folder
+        for info, parts in entries:
+            total += info.file_size
+            if total > MAX_TOTAL:
+                raise ValueError("Zip bahut bada hai (max 60MB uncompressed).")
+            files["/".join(parts)] = z.read(info)
+    return files
+
+
+@router.message(StateFilter(S.collect), F.document)
+async def got_doc(m: Message, bot: Bot):
+    cx = ctx(m.from_user.id)
+    col = cx.get("collect")
+    if not col:
+        return await show(m, "Session expire. /start")
+    doc = m.document
+    if (doc.file_size or 0) > TG_MAX_DOWNLOAD:
+        return await show(m, f"{e('no')} <code>{esc(doc.file_name)}</code> 20MB se badi hai (Telegram bot limit).")
+    buf = await bot.download(doc, destination=io.BytesIO())
+    data = buf.getvalue()
+    prefix = col["dir"].strip("/")
+    added = {}
+    try:
+        if (doc.file_name or "").lower().endswith(".zip") and zipfile.is_zipfile(io.BytesIO(data)):
+            for p, d in extract_zip(data).items():
+                added[f"{prefix}/{p}".strip("/")] = d
+        else:
+            cap = (m.caption or "").strip().strip("/")
+            if cap and ".." in cap.split("/"):
+                raise ValueError("Invalid path in caption")
+            name = cap if cap else f"{prefix}/{doc.file_name or 'file'}".strip("/")
+            added[name] = data
+    except Exception as ex:
+        return await show(m, err_text(ex))
+    col["files"].update(added)
+    kb = Kb()
+    if col["mode"] == "existing":
+        kb.row(B("Done (merge)", "cdone:m", "ok"), B("Done (replace all)", "cdone:r", "bomb"))
+    else:
+        kb.row(B("Done — repo banao", "cdone:r", "ok"))
+    kb.row(B("Cancel", "ccancel", "no"))
+    await show(
+        m,
+        f"{e('ok')} +{len(added)} file(s)  •  total <b>{len(col['files'])}</b> pending",
+        kb,
+    )
+
+
+@router.message(StateFilter(S.collect))
+async def collect_other(m: Message):
+    await show(m, f"{e('bulb')} Yahan sirf file/zip bhejo. Text file banana ho to repo menu → New file.")
+
+
+@router.callback_query(F.data == "ccancel")
+async def cb_ccancel(c: CallbackQuery, state: FSMContext):
+    await state.clear()
+    ctx(c.from_user.id).pop("collect", None)
+    await c.answer("Cancelled")
+    await home(c)
+
+
+@router.callback_query(F.data.startswith("cdone:"))
+async def cb_cdone(c: CallbackQuery, state: FSMContext):
+    uid = c.from_user.id
+    cx = ctx(uid)
+    col = cx.get("collect")
+    g = await need_gh(c)
+    if not g:
+        return
+    if not col:
+        return await c.answer("Session expire", show_alert=True)
+    replace = c.data.endswith(":r")
+    await c.answer("Ho raha hai…")
+    await state.clear()
+    try:
+        if col["mode"] == "new":
+            n = cx["new"]
+            repo = await g.create_repo(n["name"], n.get("desc", ""), n["private"])
+            cx.update(repo=repo["full_name"], branch=repo["default_branch"], path="")
+            if col["files"]:
+                await g.commit_files(
+                    repo["full_name"], repo["default_branch"], col["files"],
+                    f"Initial upload ({len(col['files'])} files) via Telegram bot", replace=True,
+                )
+            done = f"{e('fire')} <b>Repo ban gaya!</b>\n<code>{esc(repo['full_name'])}</code> — {len(col['files'])} files"
+        else:
+            if not col["files"]:
+                return await show(c, f"{e('no')} Koi file nahi mili. Pehle kuch bhejo.", new=True)
+            await g.commit_files(
+                cx["repo"], cx["branch"], col["files"],
+                f"{'Replace' if replace else 'Upload'} {len(col['files'])} files via Telegram bot",
+                replace=replace,
+            )
+            done = f"{e('ok')} <b>Committed</b> {len(col['files'])} files → <code>{esc(cx['repo'])}</code>"
+    except Exception as ex:
+        return await show(c, err_text(ex) + "\n\nFiles pending hain — dobara Done dabao.", new=True)
+    cx.pop("collect", None)
+    cx.pop("new", None)
+    await show(c, done, Kb().row(B("📂 Open repo", "rm"), B("🏠 Home", "home")), new=True)
+
+
+# ------------------------------------------------------------------ run
+async def main():
+    bot = Bot(
+        BOT_TOKEN,
+        default=DefaultBotProperties(parse_mode=ParseMode.HTML, link_preview_is_disabled=True),
+    )
+    dp = Dispatcher(storage=MemoryStorage())
+    dp.update.outer_middleware(Access())
+    dp.include_router(router)
+    await bot.delete_webhook(drop_pending_updates=True)
+    logging.info("Bot started at %s", datetime.now())
+    await dp.start_polling(bot)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
