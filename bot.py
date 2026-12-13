@@ -5,13 +5,14 @@ import io
 import logging
 import os
 import re
+import time
 import zipfile
-from datetime import datetime
+from datetime import datetime, timezone
 
 from aiogram import BaseMiddleware, Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
 from aiogram.filters import Command, CommandStart, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -33,7 +34,12 @@ load_dotenv()
 logging.basicConfig(level=logging.INFO)
 
 BOT_TOKEN = os.environ["BOT_TOKEN"]
-ALLOWED = {int(x) for x in os.getenv("ALLOWED_USERS", "").replace(" ", "").split(",") if x}
+def _ids(name):
+    return {int(x) for x in os.getenv(name, "").replace(" ", "").split(",") if x.strip().isdigit()}
+
+
+ADMINS = _ids("ADMIN_IDS")  # admin panel + always allowed
+SEED_ALLOWED = _ids("ALLOWED_USERS")  # pre-approved users (matter only when access is closed)
 TG_MAX_DOWNLOAD = 20 * 1024 * 1024  # Bot API limit for getFile
 MAX_FILES = 3000
 MAX_TOTAL = 60 * 1024 * 1024
@@ -157,15 +163,46 @@ class S(StatesGroup):
     rename = State()
     describe = State()
     confirm_delete = State()
+    adm_find = State()
+    adm_bc = State()
 
 
 # ------------------------------------------------------------------ access control
 class Access(BaseMiddleware):
+    def __init__(self):
+        self.hits: dict[int, list[float]] = {}
+
     async def __call__(self, handler, event, data):
         user = data.get("event_from_user")
-        if ALLOWED and (not user or user.id not in ALLOWED):
-            if user:
-                await data["bot"].send_message(user.id, "⛔ Access denied.")
+        chat = data.get("event_chat")
+        if not user or user.is_bot or (chat and chat.type != "private"):
+            return
+        uid = user.id
+        bot = data["bot"]
+        if uid not in ADMINS:  # simple anti-flood
+            now = time.monotonic()
+            q = [t for t in self.hits.get(uid, []) if now - t < 10] + [now]
+            self.hits[uid] = q
+            if len(q) > 25:
+                return
+        name = " ".join(x for x in (user.first_name, user.last_name) if x)
+        prof, is_new = await asyncio.to_thread(storage.touch_profile, uid, user.username, name)
+        if is_new:
+            for a in ADMINS:
+                try:
+                    await bot.send_message(
+                        a, f"🆕 New user: <b>{esc(name)}</b> @{esc(user.username or '-')} <code>{uid}</code>"
+                    )
+                except Exception:
+                    pass
+        if uid in ADMINS:
+            return await handler(event, data)
+        if prof["banned"]:
+            await bot.send_message(uid, "🚫 Aapko is bot se ban kar diya gaya hai.")
+            return
+        is_open = await asyncio.to_thread(storage.get_setting, "open", "1")
+        if is_open != "1" and not prof["allowed"]:
+            await bot.send_message(uid, "🔒 Bot abhi private hai. Admin se access maango.")
             return
         return await handler(event, data)
 
@@ -190,6 +227,8 @@ async def home(ev):
         )
         kb.row(B("Add GitHub Token", "login", "lock"))
         kb.row(B("Help", "help", "bulb"))
+    if uid in ADMINS:
+        kb.row(B("Admin Panel", "ad", "crown"))
     await show(ev, text, kb)
 
 
@@ -257,7 +296,10 @@ async def cb_login(c: CallbackQuery, state: FSMContext):
         c,
         f"{e('lock')} <b>GitHub token bhejo</b>\n\n"
         "<code>ghp_...</code> ya <code>github_pat_...</code>\n"
-        "Message verify hote hi chat se delete kar diya jayega aur token encrypted store hoga.\n\n/cancel",
+        "Message verify hote hi chat se delete kar diya jayega aur token encrypted store hoga.\n\n"
+        f"{e('warn')} <b>Tip:</b> sirf zaroori scopes wala token do (fine-grained best hai). "
+        "Bot-host (admin) technically server access rakhta hai, isliye <code>delete_repo</code> scope tabhi do jab zaroorat ho. "
+        "Kabhi bhi Account → Logout se token delete kar sakte ho.\n\n/cancel",
         new=True,
     )
 
@@ -966,6 +1008,199 @@ async def cb_cdone(c: CallbackQuery, state: FSMContext):
     await show(c, done, Kb().row(B("📂 Open repo", "rm"), B("🏠 Home", "home")), new=True)
 
 
+# ------------------------------------------------------------------ admin panel
+admin = Router()
+admin.message.filter(F.from_user.id.in_(ADMINS))
+admin.callback_query.filter(F.from_user.id.in_(ADMINS))
+ADM_PAGE = 8
+
+
+def fmt_ts(ts) -> str:
+    return datetime.fromtimestamp(ts, timezone.utc).strftime("%d %b %Y %H:%M UTC") if ts else "-"
+
+
+async def admin_home(ev):
+    s = await asyncio.to_thread(storage.stats)
+    is_open = storage.get_setting("open", "1") == "1"
+    text = (
+        f"{e('crown')} <b>Admin Panel</b>\n\n"
+        f"{e('user')} Users: <b>{s['total']}</b>  •  {e('lock')} Token added: <b>{s['with_token']}</b>\n"
+        f"{e('new')} Naye (24h): <b>{s['new24']}</b>  •  {e('bolt')} Active (24h): <b>{s['active24']}</b>\n"
+        f"{e('no')} Banned: <b>{s['banned']}</b>\n\n"
+        f"Access: <b>{'🌐 Open — koi bhi use kar sakta hai' if is_open else '🔒 Closed — sirf allowed users'}</b>"
+    )
+    kb = (
+        Kb()
+        .row(B("👥 Users", "au:0", "user"), B("🔎 Find user", "af", "eye"))
+        .row(B("📢 Broadcast", "ab", "bell"), B("Close access" if is_open else "Open access", "aop", "lock"))
+        .row(B("🏠 Home", "home"))
+    )
+    await show(ev, text, kb)
+
+
+@admin.message(Command("admin"))
+async def cmd_admin(m: Message, state: FSMContext):
+    await state.clear()
+    await admin_home(m)
+
+
+@admin.callback_query(F.data == "ad")
+async def cb_ad(c: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await c.answer()
+    await admin_home(c)
+
+
+@admin.callback_query(F.data == "aop")
+async def cb_aop(c: CallbackQuery):
+    cur = storage.get_setting("open", "1")
+    storage.set_setting("open", "0" if cur == "1" else "1")
+    await c.answer("Access changed")
+    await admin_home(c)
+
+
+@admin.callback_query(F.data.startswith("au:"))
+async def cb_au(c: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await c.answer()
+    page = int(c.data.split(":")[1])
+    rows = await asyncio.to_thread(storage.list_profiles, page * ADM_PAGE, ADM_PAGE + 1)
+    more = len(rows) > ADM_PAGE
+    rows = rows[:ADM_PAGE]
+    kb = Kb()
+    for r in rows:
+        icon_ = "🚫" if r["banned"] else ("🔑" if r["has_token"] else "👤")
+        label = f"{icon_} {(r['name'] or str(r['tg_id']))[:22]}" + (f" @{r['username']}" if r["username"] else "")
+        kb.row(B(label, f"ax:{r['tg_id']}"))
+    nav = []
+    if page > 0:
+        nav.append(B("⬅️ Prev", f"au:{page-1}"))
+    if more:
+        nav.append(B("Next ➡️", f"au:{page+1}"))
+    if nav:
+        kb.row(*nav)
+    kb.row(B("⬅️ Admin", "ad"))
+    await show(c, f"{e('user')} <b>Users</b> (page {page+1})\n🔑 token added  •  👤 no token  •  🚫 banned", kb)
+
+
+async def user_card(ev, uid: int):
+    p = await asyncio.to_thread(storage.get_profile, uid)
+    if not p:
+        return await show(ev, f"{e('no')} User nahi mila.", Kb().row(B("⬅️ Admin", "ad")))
+    is_admin = uid in ADMINS
+    text = (
+        f"{e('user')} <b>{esc(p['name'] or '-')}</b> @{esc(p['username'] or '-')}\n"
+        f"ID: <code>{uid}</code>{'  👑 admin' if is_admin else ''}\n"
+        f"GitHub: <code>{esc(p['login'] or 'not connected')}</code>\n"
+        f"Joined: {fmt_ts(p['joined'])}\nLast seen: {fmt_ts(p['last_seen'])}\n"
+        f"Banned: <b>{'yes' if p['banned'] else 'no'}</b>  •  Allowed (closed mode): <b>{'yes' if p['allowed'] else 'no'}</b>"
+    )
+    kb = Kb()
+    if not is_admin:
+        kb.row(
+            B("✅ Unban" if p["banned"] else "🚫 Ban", f"aa:banned:{uid}:{0 if p['banned'] else 1}", "no"),
+            B("➖ Disallow" if p["allowed"] else "➕ Allow", f"aa:allowed:{uid}:{0 if p['allowed'] else 1}", "ok"),
+        )
+    if p["has_token"]:
+        kb.row(B("🔌 Remove token", f"at:{uid}", "lock"))
+    kb.row(B("⬅️ Users", "au:0"), B("Admin", "ad"))
+    await show(ev, text, kb)
+
+
+@admin.callback_query(F.data.startswith("ax:"))
+async def cb_ax(c: CallbackQuery):
+    await c.answer()
+    await user_card(c, int(c.data.split(":")[1]))
+
+
+@admin.callback_query(F.data.startswith("aa:"))
+async def cb_aa(c: CallbackQuery):
+    _, field, uid, val = c.data.split(":")
+    uid = int(uid)
+    if uid in ADMINS:
+        return await c.answer("Admin par ye action nahi ho sakta", show_alert=True)
+    await asyncio.to_thread(storage.set_flag, uid, field, val == "1")
+    await c.answer("Done")
+    await user_card(c, uid)
+
+
+@admin.callback_query(F.data.startswith("at:"))
+async def cb_at(c: CallbackQuery):
+    uid = int(c.data.split(":")[1])
+    await asyncio.to_thread(storage.delete_token, uid)
+    CTX.pop(uid, None)
+    await c.answer("Token removed")
+    await user_card(c, uid)
+
+
+@admin.callback_query(F.data == "af")
+async def cb_af(c: CallbackQuery, state: FSMContext):
+    await c.answer()
+    await state.set_state(S.adm_find)
+    await show(c, f"{e('eye')} User ka <b>Telegram ID</b> ya <b>@username</b> bhejo.\n/cancel", new=True)
+
+
+@admin.message(StateFilter(S.adm_find), F.text)
+async def got_find(m: Message, state: FSMContext):
+    if m.text.startswith("/cancel"):
+        await state.clear()
+        return await admin_home(m)
+    p = await asyncio.to_thread(storage.find_profile, m.text)
+    if not p and m.text.strip().isdigit():  # pre-create so admin can ban/allow before first /start
+        await asyncio.to_thread(storage.set_flag, int(m.text.strip()), "banned", False)
+        p = await asyncio.to_thread(storage.get_profile, int(m.text.strip()))
+    if not p:
+        return await show(m, f"{e('no')} Nahi mila (username sirf unka jo bot start kar chuke hain). Dobara bhejo ya /cancel.")
+    await state.clear()
+    await user_card(m, p["tg_id"])
+
+
+@admin.callback_query(F.data == "ab")
+async def cb_ab(c: CallbackQuery, state: FSMContext):
+    await c.answer()
+    await state.set_state(S.adm_bc)
+    await show(
+        c,
+        f"{e('bell')} <b>Broadcast</b>\nJo message sabko bhejna hai wo bhejo (text, photo, file — premium emoji/formatting same rahegi).\n/cancel",
+        new=True,
+    )
+
+
+@admin.message(StateFilter(S.adm_bc))
+async def got_bc(m: Message, state: FSMContext):
+    if (m.text or "").startswith("/cancel"):
+        await state.clear()
+        return await admin_home(m)
+    ctx(m.from_user.id)["bc"] = (m.chat.id, m.message_id)
+    await state.clear()
+    n = len(await asyncio.to_thread(storage.all_ids))
+    kb = Kb().row(B(f"Send to {n} users", "aby", "ok"), B("Cancel", "ad", "no"))
+    await show(m, f"{e('warn')} Ye message <b>{n}</b> users ko jayega. Confirm?", kb)
+
+
+@admin.callback_query(F.data == "aby")
+async def cb_aby(c: CallbackQuery, bot: Bot):
+    bc = ctx(c.from_user.id).pop("bc", None)
+    if not bc:
+        return await c.answer("Expired", show_alert=True)
+    await c.answer("Bhej raha hoon…")
+    ids = await asyncio.to_thread(storage.all_ids)
+    ok = fail = 0
+    for t in ids:
+        for _ in range(2):
+            try:
+                await bot.copy_message(t, bc[0], bc[1])
+                ok += 1
+                break
+            except TelegramRetryAfter as ex:
+                await asyncio.sleep(ex.retry_after)
+            except Exception:
+                fail += 1
+                break
+        await asyncio.sleep(0.05)
+    await show(c, f"{e('ok')} Broadcast done: ✅ {ok}  •  ❌ {fail}", Kb().row(B("⬅️ Admin", "ad")), new=True)
+
+
 # ------------------------------------------------------------------ run
 async def main():
     bot = Bot(
@@ -974,7 +1209,12 @@ async def main():
     )
     dp = Dispatcher(storage=MemoryStorage())
     dp.update.outer_middleware(Access())
+    dp.include_router(admin)
     dp.include_router(router)
+    if not ADMINS:
+        logging.warning('ADMIN_IDS set nahi hai — admin panel disabled')
+    for uid in SEED_ALLOWED:
+        storage.set_flag(uid, 'allowed', True)
     await bot.delete_webhook(drop_pending_updates=True)
     logging.info("Bot started at %s", datetime.now())
     await dp.start_polling(bot)

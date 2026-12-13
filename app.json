@@ -3,7 +3,7 @@
   "description": "Telegram bot to manage GitHub repos",
   "env": {
     "BOT_TOKEN": {"description": "Token from @BotFather"},
-    "ALLOWED_USERS": {"description": "Your Telegram user id(s), comma separated"},
+    "ADMIN_IDS": {"description": "Admin Telegram user id(s), comma separated"},
     "ENCRYPTION_KEY": {"description": "Fernet key: python -c \"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\""},
     "BUTTON_ICONS": {"value": "1"}
   },
