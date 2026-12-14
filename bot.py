@@ -162,6 +162,8 @@ def err_text(ex: Exception) -> str:
             hint = "\nToken invalid/expired hai. /start → Account se naya token do."
         elif ex.status == 403:
             hint = "\nToken ke paas permission nahi hai (repo / delete_repo scope?) ya rate limit."
+        elif ex.status == 429:
+            hint = "\nGitHub rate limit laga hai — 2-5 minute ruk kar dobara try karo (bar-bar click mat karo)."
         elif ex.status == 404:
             hint = "\nNot found (ya token ko access nahi)."
         elif ex.status == 422:
