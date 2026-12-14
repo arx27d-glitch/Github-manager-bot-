@@ -25,12 +25,14 @@ async def home(ev):
     login = await asyncio.to_thread(storage.get_login, owner)
     kb = Kb()
     if login:
-        text = t("home.title") + "\n\n" + t("home.account", login=esc(login))
-        kb.row(B(t("btn.repos"), "rps", "case"), B(t("btn.newrepo"), "nr", "new"))
+        text = t("home.title") + "\n\n<blockquote>" + t("home.account", login=esc(login)) + "</blockquote>"
+        kb.row(B(t("btn.repos"), "rps", "case"))
+        kb.row(B(t("btn.newrepo"), "nr", "new"))
         kb.row(B(t("btn.profile"), "pf", "user"), B(t("btn.inbox"), "ib", "bell"))
         kb.row(B(t("btn.starred"), "ss", "star"), B(t("btn.network"), "fw:followers", "heart"))
         kb.row(B(t("btn.search"), "sr", "eye"), B(t("btn.gists"), "gl", "spark"))
         kb.row(B(t("btn.orgs"), "og", "globe"), B(t("btn.copilot"), "cp", "brain"))
+        kb.row(B(t("btn.ai"), "ai", "brain"))
         if owner != uid:
             text += "\n" + t("home.acting", login=esc(login))
             kb.row(B(t("btn.back_mine"), "sa:0", "back"))

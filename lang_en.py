@@ -81,7 +81,7 @@ STRINGS = {
     "repos.title": ":case: <b>Your repositories</b>",
     "repo.card": (
         ":case: <b>{name}</b>\n{desc}\n\n{vis} • :star: {stars} • 🍴 {forks} • 🐛 {issues}\n"
-        "🌿 Branch: <code>{branch}</code> • {plang}\n🕒 Updated: {updated}"
+        "🌿 Branch: <code>{branch}</code> • {lang}\n🕒 Updated: {updated}"
     ),
     "repo.nodesc": "— no description —",
     "repo.archived": "🗄 This repository is archived (read-only).",

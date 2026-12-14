@@ -14,7 +14,7 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 import storage
-from emoji import e, icon, strip_premium
+from emoji import AUTO, button_style, e, icon, split_label, strip_premium
 from github_api import GitHub, GitHubError
 from i18n import LANGS, tr
 from logger import tlog, who
@@ -113,6 +113,28 @@ LANG_PROMPT = "🌐 Choose your language\nВыберите язык\nभाष�
 
 
 # ------------------------------------------------------------------ keyboards / messages
+async def probe_premium(bot: Bot) -> None:
+    """Send a test custom emoji to an owner. Telegram may drop it silently when the bot
+    owner has no Premium, so check what actually arrived and fall back to normal emoji."""
+    for uid in OWNERS:
+        try:
+            m = await bot.send_message(uid, e("ok"), disable_notification=True)
+        except TelegramBadRequest:
+            ok = False
+        except Exception:
+            continue  # this owner has not started the bot yet
+        else:
+            ok = any(x.type == "custom_emoji" for x in (m.entities or []))
+            try:
+                await m.delete()
+            except Exception:
+                pass
+        FLAGS["emoji"] = ok
+        FLAGS["icons"] = ok and os.getenv("BUTTON_ICONS", "1") == "1"
+        logging.info("Premium emoji available: %s", ok)
+        return
+
+
 class Kb:
     def __init__(self):
         self.rows: list[list[dict]] = []
@@ -126,13 +148,22 @@ class Kb:
         for r in self.rows:
             line = []
             for b in r:
-                kw = {"text": b["text"][:60]}
+                text, ic = b["text"], b.get("icon")
+                head, rest = split_label(text)
+                style = button_style(text, b.get("cb"), b.get("ic"))
+                if icons:  # premium icon REPLACES the normal emoji, never both
+                    ic = ic or (icon(AUTO.get(head)) if rest else None)
+                    if ic and head and rest:
+                        text = rest
+                kw = {"text": text[:60]}
+                if style:
+                    kw["style"] = style
                 if b.get("url"):
                     kw["url"] = b["url"]
                 else:
                     kw["callback_data"] = b["cb"]
-                if icons and b.get("icon"):
-                    kw["icon_custom_emoji_id"] = b["icon"]
+                if icons and ic:
+                    kw["icon_custom_emoji_id"] = ic
                 line.append(InlineKeyboardButton(**kw))
             if line:
                 out.append(line)
@@ -140,7 +171,7 @@ class Kb:
 
 
 def B(text, cb=None, ic=None, url=None):
-    return {"text": text, "cb": cb, "icon": icon(ic) if ic else None, "url": url}
+    return {"text": text, "cb": cb, "icon": icon(ic) if ic else None, "ic": ic, "url": url}
 
 
 def lang_kb() -> Kb:

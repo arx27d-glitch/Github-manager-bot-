@@ -1,6 +1,7 @@
 """Repositories: list, menu, files, upload, branches, commits, settings, collaborators, releases, README, star/fork."""
 import asyncio
 import io
+import os
 import re
 import zipfile
 
@@ -78,7 +79,7 @@ async def repo_menu(ev):
         "repo.card", name=esc(r["full_name"]), desc=esc(r["description"] or t("repo.nodesc")),
         vis=t("vis.private") if r["private"] else t("vis.public"), stars=r["stargazers_count"],
         forks=r["forks_count"], issues=r["open_issues_count"], branch=esc(cx["branch"]),
-        plang=esc(r.get("language") or "-"), updated=fdate(r["pushed_at"] or r["updated_at"]),
+        lang=esc(r.get("language") or "-"), updated=fdate(r["pushed_at"] or r["updated_at"]),
     )
     if cx["archived"]:
         text += "\n" + t("repo.archived")
@@ -255,6 +256,8 @@ async def cb_item(c: CallbackQuery):
         kb.row(B(t("btn.edit"), "fe", "spark"), B(t("btn.download"), "fx", "down"))
     else:
         kb.row(B(t("btn.download"), "fx", "down"), B(t("btn.replace"), "fe"))
+    if is_text and os.getenv("AI_API_KEY"):
+        kb.row(B(t("btn.ai_explain"), "aif:explain", "brain"), B(t("btn.ai_bugs"), "aif:bugs", "eye"))
     kb.row(B(t("btn.delete_file"), "fd", "no"), B(t("btn.back"), "fl"))
     await show(c, f"📄 <b>{esc(it['path'])}</b> • {len(data)} B\n{body}", kb)
 

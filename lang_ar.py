@@ -77,7 +77,7 @@ STRINGS = {
     "repos.title": ":case: <b>مستودعاتك</b>",
     "repo.card": (
         ":case: <b>{name}</b>\n{desc}\n\n{vis} • :star: {stars} • 🍴 {forks} • 🐛 {issues}\n"
-        "🌿 الفرع: <code>{branch}</code> • {plang}\n🕒 آخر تحديث: {updated}"
+        "🌿 الفرع: <code>{branch}</code> • {lang}\n🕒 آخر تحديث: {updated}"
     ),
     "repo.nodesc": "— بلا وصف —",
     "repo.archived": "🗄 هذا المستودع مؤرشف (للقراءة فقط).",

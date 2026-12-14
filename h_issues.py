@@ -1,4 +1,6 @@
 """Issues and pull requests."""
+import os
+
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
@@ -206,6 +208,8 @@ async def show_pr(ev):
         kb.row(B(t("btn.approve"), "pa", "thumb"), B(t("btn.comment"), "pc", "chat"), B(t("btn.close"), "px", "no"))
     elif not p.get("merged"):
         kb.row(B(t("btn.reopen"), "px", "ok"))
+    if os.getenv("AI_API_KEY"):
+        kb.row(B(t("btn.ai_review"), "air", "brain"))
     kb.row(B(t("btn.github"), url=p["html_url"], ic="link"), B(t("btn.back"), back))
     await show(ev, text, kb)
 

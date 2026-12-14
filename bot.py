@@ -18,7 +18,7 @@ logging.basicConfig(level=logging.INFO)
 import notifier  # noqa: E402
 import storage  # noqa: E402
 import core  # noqa: E402
-import h_account, h_actions, h_admin, h_copilot, h_issues, h_notify, h_repos, h_social  # noqa: E402
+import h_account, h_actions, h_admin, h_ai, h_copilot, h_issues, h_notify, h_repos, h_social  # noqa: E402
 from core import ADMINS, OWNERS, Access, ClearInput, esc, tf  # noqa: E402
 from emoji import e  # noqa: E402
 from logger import init as log_init, tlog, who  # noqa: E402
@@ -54,7 +54,7 @@ async def main():
     dp.callback_query.outer_middleware(ClearInput())
     # order matters: admin first, account (/start, /cancel) before the generic input handler in core.router
     for r in (h_admin.router, h_account.router, core.router, h_repos.router, h_issues.router, h_actions.router,
-              h_social.router, h_copilot.router, h_notify.router):
+              h_social.router, h_copilot.router, h_notify.router, h_ai.router):
         dp.include_router(r)
     dp.errors.register(on_error)
 
@@ -63,6 +63,7 @@ async def main():
     for uid in core.SEED_ALLOWED:
         storage.set_flag(uid, "allowed", True)
     log_init(bot)
+    await core.probe_premium(bot)
     await bot.delete_webhook(drop_pending_updates=True)
     logging.info("Bot started at %s", datetime.now())
     tlog(f"{e('fire')} <b>Bot started</b> (admins: {len(list(ADMINS))})")

@@ -69,3 +69,43 @@ _TAG = re.compile(r'<tg-emoji emoji-id="\d+">(.*?)</tg-emoji>', re.S)
 def strip_premium(text: str) -> str:
     """Replace premium emoji tags with their normal fallback emoji."""
     return _TAG.sub(r"\1", text)
+
+
+# ------------------------------------------------------------------ buttons
+# normal emoji at the start of a button label -> premium emoji that replaces it
+AUTO = {
+    "✅": "ok", "🚫": "no", "🔒": "lock", "🔑": "lock", "🌐": "globe", "👤": "user", "⚙️": "gear",
+    "💬": "chat", "🔗": "link", "🔔": "bell", "👑": "crown", "⭐": "star", "⚡": "bolt", "🧪": "test",
+    "⬆️": "up", "⬇️": "down", "👍": "thumb", "➡️": "next", "📂": "case", "➕": "new", "🤖": "brain",
+    "🔎": "eye", "🧠": "brain", "❓": "bulb", "✖️": "cross", "👁": "eye",
+}
+
+
+def split_label(text: str) -> tuple[str, str]:
+    """('🗑', 'Delete') for '🗑 Delete'; ('', text) when there is no leading emoji."""
+    head, _, rest = text.partition(" ")
+    if head and not any(ch.isalnum() for ch in head):
+        return head, rest.strip()
+    return "", text
+
+
+_DANGER_EMOJI = {"🗑", "🚫", "➖", "🚪", "✖️", "⏹", "🔌", "🔴"}
+_SUCCESS_EMOJI = {"✅", "➕", "▶️", "⬆️", "🟢", "🔀", "👍"}
+_PRIMARY_CB = {"rps", "pf", "ib", "sr", "rm", "fb0", "il:open", "pl:open", "al", "cp", "ad", "ai"}
+
+
+def button_style(text: str, cb: str | None, ic: str | None) -> str | None:
+    """red = destructive, green = create / confirm, blue = main sections, None = default."""
+    head = split_label(text)[0]
+    if ic in ("no", "bomb") or head in _DANGER_EMOJI:
+        return "danger"
+    if head in ("⬅️", "🏠", "↩️"):  # navigation stays neutral
+        return None
+    # "show open / show closed" are filters, not actions
+    if cb in ("il:closed", "pl:closed", "il:open", "pl:open") and head in ("🟢", "🔴"):
+        return None
+    if ic in ("ok", "new") or head in _SUCCESS_EMOJI:
+        return "success"
+    if cb in _PRIMARY_CB or cb == "login":
+        return "primary"
+    return None

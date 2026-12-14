@@ -77,7 +77,7 @@ STRINGS = {
     "repos.title": ":case: <b>आपकी रिपॉज़िटरी</b>",
     "repo.card": (
         ":case: <b>{name}</b>\n{desc}\n\n{vis} • :star: {stars} • 🍴 {forks} • 🐛 {issues}\n"
-        "🌿 ब्रांच: <code>{branch}</code> • {plang}\n🕒 अपडेट: {updated}"
+        "🌿 ब्रांच: <code>{branch}</code> • {lang}\n🕒 अपडेट: {updated}"
     ),
     "repo.nodesc": "— कोई विवरण नहीं —",
     "repo.archived": "🗄 यह रिपॉज़िटरी आर्काइव है (केवल पढ़ने योग्य)।",
