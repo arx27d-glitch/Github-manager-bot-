@@ -77,7 +77,7 @@ STRINGS = {
     "repos.title": ":case: <b>Ваши репозитории</b>",
     "repo.card": (
         ":case: <b>{name}</b>\n{desc}\n\n{vis} • :star: {stars} • 🍴 {forks} • 🐛 {issues}\n"
-        "🌿 Ветка: <code>{branch}</code> • {lang}\n🕒 Обновлён: {updated}"
+        "🌿 Ветка: <code>{branch}</code> • {plang}\n🕒 Обновлён: {updated}"
     ),
     "repo.nodesc": "— без описания —",
     "repo.archived": "🗄 Репозиторий в архиве (только чтение).",
