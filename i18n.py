@@ -16,9 +16,16 @@ def _emo(s: str) -> str:
     return _TOKEN.sub(lambda m: e(m.group(1)) if m.group(1) in EMOJI else m.group(0), s)
 
 
+
 def tr(lang: str, key: str, **kw) -> str:
     s = TR.get(lang, EN).get(key) or EN.get(key)
+
     if s is None:
-        return key.split(".")[-1]  # unknown dynamic key (e.g. a new GitHub notification reason)
-    s = _emo(s)  # emoji first, so user-supplied values are never treated as emoji tokens
-    return s.format(**kw) if kw else s
+        return key.split(".")[-1]
+
+    s = _emo(s)
+
+    try:
+        return s.format(**kw) if kw else s
+    except (KeyError, ValueError, IndexError):
+        return s
