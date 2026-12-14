@@ -79,7 +79,7 @@ async def repo_menu(ev):
         "repo.card", name=esc(r["full_name"]), desc=esc(r["description"] or t("repo.nodesc")),
         vis=t("vis.private") if r["private"] else t("vis.public"), stars=r["stargazers_count"],
         forks=r["forks_count"], issues=r["open_issues_count"], branch=esc(cx["branch"]),
-        language=esc(r.get("language") or "-"), updated=fdate(r["pushed_at"] or r["updated_at"]),
+        lang=esc(r.get("language") or "-"), updated=fdate(r["pushed_at"] or r["updated_at"]),
     )
     if cx["archived"]:
         text += "\n" + t("repo.archived")
