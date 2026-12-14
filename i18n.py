@@ -17,15 +17,14 @@ def _emo(s: str) -> str:
 
 
 
-def tr(lang: str, key: str, **kw) -> str:
-    s = TR.get(lang, EN).get(key) or EN.get(key)
-
+ 
+def tr(locale: str, key: str, **kw) -> str:
+    s = TR.get(locale, EN).get(key) or EN.get(key)
     if s is None:
         return key.split(".")[-1]
 
     s = _emo(s)
+    return s.format(**kw) if kw else s
 
-    try:
-        return s.format(**kw) if kw else s
     except (KeyError, ValueError, IndexError):
         return s
