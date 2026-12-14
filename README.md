@@ -1,32 +1,39 @@
 # Telegram GitHub Manager Bot
 
-Telegram se GitHub control karo: repo banao, zip/files upload karo, purane repos edit karo.
+Control GitHub from Telegram. Multi-user, 4 languages (English, Hindi, Russian, Arabic), premium emoji, MongoDB storage.
 
 ## Features
-- **Multi-user:** koi bhi apna GitHub token attach karke *apna* account control kare (token encrypted, per-user)
-- Repos list/info, branches, commits, file browser, edit/download/delete, ZIP upload (merge ya replace), repo ZIP download
-- Rename, description, public/private, repo delete (naam type karke confirm)
-- **Admin Panel** (`/admin`): stats, users list/search, ban/unban, allow-list, user ka token remove, broadcast, Open/Closed access
-- **Admins add/remove** panel se. `ADMIN_IDS` = owners (remove nahi hote); baaki admins MongoDB mein
-- **Logger group:** group mein `/setlog` bhejo -> naye users, login/logout, repo create/delete/rename, uploads, edits, admin actions, errors wahan aayenge (token kabhi nahi)
-- **MongoDB** storage (Atlas), premium emoji (messages + button icons) with auto fallback
+- **Language picker** on first /start; every message and button follows the chosen language (change anytime from Home).
+- **Multi-user:** anyone connects their own GitHub token (encrypted, per user).
+- **Repositories:** list/search, create (with ZIP/files), files browser/edit/delete/upload, branches (create/delete), commits,
+  README, star/fork, settings (rename, description, topics, visibility, archive, delete), collaborators, releases, ZIP download.
+- **Issues & Pull requests:** list, view, create, comment, close/reopen, approve, merge (merge/squash/rebase).
+- **Actions:** runs (re-run, cancel, delete), workflows (run, enable/disable).
+- **Profile & social:** profile edit, followers/following, follow/unfollow, starred repos, user search, organizations, gists.
+- **GitHub inbox:** unread notifications, mark read.
+- **Copilot (organizations):** plan/billing summary, seats list, add/remove seats (needs `manage_billing:copilot`).
+- **Notifications to Telegram:** inbox events (issues, PRs, mentions, review requests, CI, invitations), new followers/unfollows,
+  new stars, new forks. Toggle each type; optionally notify your co-admins too.
+- **Co-admins (per user):** Account -> Co-admins lets someone else operate *your* GitHub account via the bot
+  (they cannot see the token or delete repositories). They pick it from Home -> Shared with me.
+- **Bot admin panel** (`/admin`, English): stats, users, ban/allow, remove token, broadcast, Open/Closed access,
+  add/remove bot admins, logger. `ADMIN_IDS` = owners; other admins live in MongoDB.
+- **Logger group:** `/setlog` inside a group -> activity and errors are logged there (tokens are never logged).
 
-## Setup (local)
+## Setup
 ```bash
 pip install -r requirements.txt
-cp .env.example .env     # BOT_TOKEN, ADMIN_IDS, MONGODB_URI, ENCRYPTION_KEY bharo
+cp .env.example .env     # fill BOT_TOKEN, ADMIN_IDS, MONGODB_URI, ENCRYPTION_KEY
 python bot.py
 ```
 
 ## MongoDB Atlas
-1. atlas.mongodb.com -> free M0 cluster -> Database user banao.
-2. Network Access -> **0.0.0.0/0** allow (Heroku ke IP badalte rehte hain).
-3. Connect -> Drivers -> connection string `MONGODB_URI` mein daalo.
+Create a free M0 cluster -> database user -> Network Access `0.0.0.0/0` (Heroku IPs change) -> copy the connection string into `MONGODB_URI`.
 
-## Heroku deploy
+## Heroku
 ```bash
 heroku create my-gh-bot
-heroku config:set BOT_TOKEN=xxxx ADMIN_IDS=111,222 MONGODB_URI="mongodb+srv://..."
+heroku config:set BOT_TOKEN=xxxx ADMIN_IDS="111,222" MONGODB_URI="mongodb+srv://..."
 heroku config:set ENCRYPTION_KEY=$(python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())")
 git init && git add . && git commit -m "init"
 heroku git:remote -a my-gh-bot
@@ -34,18 +41,15 @@ git push heroku HEAD:main
 heroku ps:scale web=0 worker=1
 heroku logs --tail
 ```
-- Heroku Postgres ki ab zaroorat nahi (Mongo use hota hai).
-- **ENCRYPTION_KEY kabhi change mat karna**, warna saved tokens decrypt nahi honge.
 
-## Logger setup
-1. Group/channel banao, bot ko add karo (channel mein admin banao).
-2. Wahan `/setlog` bhejo (sirf admin ka chalega). `/unsetlog` se band.
-3. Admin Panel -> Logger se status aur test log.
+## Token scopes
+Classic: `repo`, `workflow`, `gist`, `notifications`, `user`, `read:org` (+ `delete_repo`, `manage_billing:copilot` when needed).
+Fine-grained tokens work for repository features.
 
-## GitHub token permissions
-- Classic: `repo` (+ `delete_repo` agar repo delete karna ho). Fine-grained: Contents R/W, Administration R/W, Metadata R.
-
-## Limits & privacy
-- Telegram bot sirf **20MB** tak ki file download kar sakta hai. Zip extract limit: 3000 files / 60MB.
-- Bot-host technically encrypted tokens + key dono rakhta hai; users ko limited-scope token dene ko kaho.
-- Premium emoji messages mein tabhi dikhte hain jab bot ke paas Fragment par extra username ho; warna normal emoji. Button icons ke liye `BUTTON_ICONS=0` kar sakte ho.
+## Notes
+- Notifications are polled (GitHub has no webhook for personal accounts). Default every 120 s, followers/stars/forks every ~6 min.
+  GitHub's inbox does not include stars/follows, so those are detected by comparing counts.
+- Personal Copilot subscriptions have no public API; only organization Copilot is managed here.
+- Telegram bots can download files up to 20 MB. ZIP extract limit: 3000 files / 60 MB.
+- The bot host technically holds encrypted tokens plus the key: tell users to grant minimal scopes.
+- Premium emoji in messages need a bot with an extra Fragment username; otherwise normal emoji are shown. Set `BUTTON_ICONS=0` to disable button icons.

@@ -1,13 +1,14 @@
 {
   "name": "github-manager-bot",
-  "description": "Telegram bot to manage GitHub repos (multi-user, admin panel, logger)",
+  "description": "Telegram GitHub manager: multi-user, 4 languages, notifications, admin panel, logger",
   "env": {
     "BOT_TOKEN": {"description": "Token from @BotFather"},
-    "ADMIN_IDS": {"description": "Owner Telegram user id(s), comma separated"},
+    "ADMIN_IDS": {"description": "Owner Telegram user id(s)"},
     "MONGODB_URI": {"description": "MongoDB Atlas connection string"},
     "MONGODB_DB": {"value": "ghbot"},
-    "ENCRYPTION_KEY": {"description": "Fernet key: python -c \"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\""},
+    "ENCRYPTION_KEY": {"description": "Fernet key (never change)"},
     "LOG_CHAT_ID": {"description": "Optional logger group id", "required": false},
+    "NOTIFY_INTERVAL": {"value": "120"},
     "BUTTON_ICONS": {"value": "1"}
   },
   "formation": {"worker": {"quantity": 1, "size": "basic"}}

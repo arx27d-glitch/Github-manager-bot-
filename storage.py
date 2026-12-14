@@ -37,8 +37,12 @@ users = _db["users"]        # {_id: tg_id, token(enc), login}
 profiles = _db["profiles"]  # {_id, username, username_l, name, joined, last_seen, banned, allowed}
 settings = _db["settings"]  # {_id: key, value}
 admins = _db["admins"]      # {_id: tg_id, added_by, added_at}
+delegates = _db["delegates"]  # {_id: "owner:delegate", owner, delegate, at}  (user-level co-admins)
+watch = _db["watch"]        # {_id: tg_id, on, notif, followers, stars, forks, cc, ...state}
 profiles.create_index([("username_l", ASCENDING)])
 profiles.create_index([("last_seen", ASCENDING)])
+delegates.create_index([("owner", ASCENDING)])
+delegates.create_index([("delegate", ASCENDING)])
 
 
 def now() -> int:
@@ -221,3 +225,65 @@ def stats() -> dict:
         "new24": profiles.count_documents({"joined": {"$gt": day}}),
         "active24": profiles.count_documents({"last_seen": {"$gt": day}}),
     }
+
+
+# ---------------------------------------------------------------- language
+def get_lang(tg_id: int) -> str | None:
+    d = profiles.find_one({"_id": tg_id}, {"lang": 1})
+    return d.get("lang") if d else None
+
+
+def set_lang(tg_id: int, lang: str) -> None:
+    profiles.update_one({"_id": tg_id}, {"$set": {"lang": lang}}, upsert=True)
+
+
+# ---------------------------------------------------------------- user-level co-admins (delegates)
+_dcache: dict[tuple[int, int], tuple[float, bool]] = {}
+
+
+def _dkey(owner: int, delegate: int) -> str:
+    return f"{owner}:{delegate}"
+
+
+def add_delegate(owner: int, delegate: int) -> None:
+    delegates.update_one(
+        {"_id": _dkey(owner, delegate)},
+        {"$set": {"owner": owner, "delegate": delegate, "at": now()}},
+        upsert=True,
+    )
+    _dcache.pop((owner, delegate), None)
+
+
+def remove_delegate(owner: int, delegate: int) -> None:
+    delegates.delete_one({"_id": _dkey(owner, delegate)})
+    _dcache.pop((owner, delegate), None)
+
+
+def delegates_of(owner: int) -> list[int]:
+    return [d["delegate"] for d in delegates.find({"owner": owner})]
+
+
+def owners_of(delegate: int) -> list[int]:
+    return [d["owner"] for d in delegates.find({"delegate": delegate})]
+
+
+def is_delegate(owner: int, delegate: int) -> bool:
+    hit = _dcache.get((owner, delegate))
+    if hit and time.time() - hit[0] < 30:
+        return hit[1]
+    val = delegates.find_one({"_id": _dkey(owner, delegate)}) is not None
+    _dcache[(owner, delegate)] = (time.time(), val)
+    return val
+
+
+# ---------------------------------------------------------------- notification watch state
+def get_watch(tg_id: int) -> dict | None:
+    return watch.find_one({"_id": tg_id})
+
+
+def set_watch(tg_id: int, **fields) -> None:
+    watch.update_one({"_id": tg_id}, {"$set": fields}, upsert=True)
+
+
+def list_watch() -> list[dict]:
+    return list(watch.find({"on": True}))
