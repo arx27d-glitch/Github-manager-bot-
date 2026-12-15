@@ -1,4 +1,17 @@
+# secrets and local config
 .env
-data/
+.env.*
+!.env.example
+
+# python
 __pycache__/
 *.pyc
+.venv/
+venv/
+*.egg-info/
+
+# tools
+.pytest_cache/
+.idea/
+.vscode/
+data/

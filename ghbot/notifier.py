@@ -9,11 +9,10 @@ import logging
 import os
 import time
 
-import storage
-from core import B, Kb, esc, safe_send
-from emoji import e
-from github_api import GitHub, GitHubError, html_url
-from i18n import tr
+from ghbot import storage
+from ghbot.core import B, Kb, esc, safe_send
+from ghbot.github_api import GitHub, GitHubError, html_url
+from ghbot.i18n import tr
 
 POLL = int(os.getenv("NOTIFY_INTERVAL", "120"))  # seconds between polls
 SLOW_EVERY = 3  # followers/stars/forks are checked every Nth poll

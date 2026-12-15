@@ -2,11 +2,11 @@
 """Translations: English, Hindi, Russian, Arabic. Missing keys fall back to English."""
 import re
 
-from emoji import EMOJI, e
-from lang_ar import STRINGS as AR
-from lang_en import STRINGS as EN
-from lang_hi import STRINGS as HI
-from lang_ru import STRINGS as RU
+from ghbot.emoji import EMOJI, e
+from ghbot.locales.ar import STRINGS as AR
+from ghbot.locales.en import STRINGS as EN
+from ghbot.locales.hi import STRINGS as HI
+from ghbot.locales.ru import STRINGS as RU
 
 TR = {"en": EN, "hi": HI, "ru": RU, "ar": AR}
 LANGS = tuple(TR)

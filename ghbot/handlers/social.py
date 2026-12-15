@@ -1,15 +1,14 @@
 """Profile, followers/following, users, starred repos, search, organizations, gists, GitHub inbox."""
-import asyncio
 
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
-from core import B, Kb, ask, ctx, err_text, esc, fdate, list_item, need_gh, on_input, paged, render_list, show, tf, trunc, wl
-from emoji import e
-from github_api import html_url
-from h_repos import repo_label
-from logger import tlog
+from ghbot.core import B, Kb, ask, ctx, err_text, esc, fdate, list_item, need_gh, on_input, paged, render_list, show, tf, trunc, wl
+from ghbot.emoji import e
+from ghbot.github_api import html_url
+from ghbot.handlers.repos import repo_label
+from ghbot.logger import tlog
 
 router = Router()
 USER_KINDS = ("users", "search_users")
@@ -141,7 +140,7 @@ async def cb_ubk(c: CallbackQuery):
     if cx.get("ulst"):
         cx["lst"] = cx["ulst"]
         return await render_list(c, 0)
-    from h_account import home
+    from ghbot.handlers.account import home
 
     await home(c)
 

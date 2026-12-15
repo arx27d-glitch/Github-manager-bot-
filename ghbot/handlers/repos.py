@@ -1,5 +1,4 @@
 """Repositories: list, menu, files, upload, branches, commits, settings, collaborators, releases, README, star/fork."""
-import asyncio
 import io
 import os
 import re
@@ -9,11 +8,10 @@ from aiogram import Bot, F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.types import BufferedInputFile, CallbackQuery, Message
 
-import storage
-from core import (B, S, TG_MAX_DOWNLOAD, Kb, acting_owner, ask, ctx, err_text, esc, fdate, list_item, need_gh,
+from ghbot.core import (B, S, TG_MAX_DOWNLOAD, Kb, acting_owner, ask, ctx, err_text, esc, fdate, list_item, need_gh,
                   on_input, paged, show, tf, trunc, wl)
-from emoji import e
-from logger import tlog
+from ghbot.emoji import e
+from ghbot.logger import tlog
 
 router = Router()
 NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
@@ -953,7 +951,7 @@ async def cb_ccancel(c: CallbackQuery, state: FSMContext):
     await state.clear()
     ctx(c.from_user.id).pop("collect", None)
     await c.answer("✖️")
-    from h_account import home
+    from ghbot.handlers.account import home
 
     await home(c)
 

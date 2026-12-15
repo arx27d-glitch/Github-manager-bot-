@@ -5,10 +5,10 @@ from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery
 
-import storage
-from core import B, Kb, esc, need_gh, show, tf, wl
-from emoji import e
-from logger import tlog
+from ghbot import storage
+from ghbot.core import B, Kb, need_gh, show, tf, wl
+from ghbot.emoji import e
+from ghbot.logger import tlog
 
 router = Router()
 DEFAULTS = {"notif": True, "followers": True, "stars": True, "forks": True, "cc": False}

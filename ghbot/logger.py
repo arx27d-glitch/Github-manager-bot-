@@ -8,8 +8,8 @@ import html
 import logging
 import os
 
-import storage
-from emoji import strip_premium
+from ghbot import storage
+from ghbot.emoji import strip_premium
 
 _bot = None
 _tasks: set = set()

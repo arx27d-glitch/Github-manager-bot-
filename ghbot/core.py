@@ -13,11 +13,11 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-import storage
-from emoji import AUTO, button_style, e, icon, split_label, strip_premium
-from github_api import GitHub, GitHubError
-from i18n import LANGS, tr
-from logger import tlog, who
+from ghbot import storage
+from ghbot.emoji import AUTO, button_style, e, icon, split_label, strip_premium
+from ghbot.github_api import GitHub, GitHubError
+from ghbot.i18n import tr
+from ghbot.logger import tlog, who
 
 # ------------------------------------------------------------------ config
 def _ids(name):

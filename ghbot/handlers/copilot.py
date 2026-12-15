@@ -3,10 +3,10 @@ from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
-from core import B, Kb, ask, ctx, err_text, esc, fdate, list_item, need_gh, on_input, paged, show, tf, trunc, wl
-from emoji import e
-from github_api import GitHubError
-from logger import tlog
+from ghbot.core import B, Kb, ask, ctx, err_text, esc, fdate, list_item, need_gh, on_input, paged, show, tf, trunc, wl
+from ghbot.emoji import e
+from ghbot.github_api import GitHubError
+from ghbot.logger import tlog
 
 router = Router()
 SETTINGS_URL = "https://github.com/settings/copilot"

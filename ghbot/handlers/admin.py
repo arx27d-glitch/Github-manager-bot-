@@ -8,10 +8,10 @@ from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
-import storage
-from core import ADMINS, OWNERS, B, IsAdmin, Kb, ask, ctx, esc, on_input, show
-from emoji import e
-from logger import chat_id, tlog, tlog_wait, who
+from ghbot import storage
+from ghbot.core import ADMINS, OWNERS, B, IsAdmin, Kb, ask, ctx, esc, on_input, show
+from ghbot.emoji import e
+from ghbot.logger import chat_id, tlog, tlog_wait, who
 
 router = Router()
 router.message.filter(IsAdmin())
@@ -137,7 +137,7 @@ async def cb_rm_token(c: CallbackQuery):
     await asyncio.to_thread(storage.delete_token, uid)
     await asyncio.to_thread(storage.set_watch, uid, on=False)
     tlog(f"{e('no')} <b>Token removed by admin</b> for <code>{uid}</code> — {who(c)}")
-    from core import CTX
+    from ghbot.core import CTX
 
     CTX.pop(uid, None)
     await c.answer("Token removed")

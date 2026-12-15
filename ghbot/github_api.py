@@ -52,6 +52,17 @@ def html_url(api_url: str | None, repo_html: str | None = None) -> str | None:
     return u
 
 
+def _text_or_none(data: bytes) -> str | None:
+    """Decoded text for a UTF-8 text file, None for binary/empty data (those go through the blob API)."""
+    if not data:
+        return None
+    try:
+        txt = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    return None if "\x00" in txt else txt
+
+
 class GitHub:
     def __init__(self, token: str):
         self.token = token
@@ -271,8 +282,10 @@ class GitHub:
     async def issue(self, full, n):
         return await self._req("GET", f"/repos/{full}/issues/{n}")
 
-    async def create_issue(self, full, title, body=""):
-        return await self._req("POST", f"/repos/{full}/issues", json={"title": title, "body": body})
+    async def create_issue(self, full, title, body="", **extra):
+        """extra: labels=[...], assignees=[...] (empty values are dropped)."""
+        payload = {"title": title, "body": body, **{k: v for k, v in extra.items() if v}}
+        return await self._req("POST", f"/repos/{full}/issues", json=payload)
 
     async def update_issue(self, full, n, **fields):
         return await self._req("PATCH", f"/repos/{full}/issues/{n}", json=fields)
@@ -294,6 +307,9 @@ class GitHub:
         return await self._req(
             "POST", f"/repos/{full}/pulls", json={"title": title, "head": head, "base": base, "body": body}
         )
+
+    async def pull_files(self, full, n, per_page=100):
+        return await self._req("GET", f"/repos/{full}/pulls/{n}/files", params={"per_page": per_page})
 
     async def merge_pull(self, full, n, method="merge"):
         return await self._req("PUT", f"/repos/{full}/pulls/{n}/merge", json={"merge_method": method})
@@ -423,14 +439,7 @@ class GitHub:
 
         entries, sizes = [], []
         for path, data in files.items():
-            txt = None
-            if data:
-                try:
-                    txt = data.decode("utf-8")
-                    if "\x00" in txt:
-                        txt = None
-                except UnicodeDecodeError:
-                    txt = None
+            txt = _text_or_none(data)
             if txt is not None:
                 entries.append({"path": path, "mode": "100644", "type": "blob", "content": txt})
                 sizes.append(len(data))
@@ -463,6 +472,44 @@ class GitHub:
 
         new = await self._req(
             "POST", f"/repos/{full}/git/commits", json={"message": message, "tree": tree_sha, "parents": [head]}
+        )
+        await self._req("PATCH", f"/repos/{full}/git/refs/heads/{quote(branch)}", json={"sha": new["sha"]})
+        return new
+
+    async def tree(self, full, ref):
+        """Whole file tree of a branch in one request: {"tree": [{path, type, size}], "truncated": bool}."""
+        return await self._req("GET", f"/repos/{full}/git/trees/{quote(ref, safe='')}", params={"recursive": "1"})
+
+    async def commit_changes(self, full, branch, writes: dict, deletes: list, message):
+        """ONE atomic commit that writes/overwrites `writes` {path: bytes} and removes `deletes` [path].
+
+        Used for moving/renaming files and for organising a repository: either every change
+        lands or none does, and history shows a single commit.
+        """
+        ref = await self._req("GET", f"/repos/{full}/git/ref/heads/{quote(branch)}")
+        head = ref["object"]["sha"]
+        commit = await self._req("GET", f"/repos/{full}/git/commits/{head}")
+
+        entries = []
+        for path, data in writes.items():
+            txt = _text_or_none(data)
+            if txt is not None:
+                entries.append({"path": path, "mode": "100644", "type": "blob", "content": txt})
+            else:
+                b = await self._req(
+                    "POST", f"/repos/{full}/git/blobs",
+                    json={"content": base64.b64encode(data).decode(), "encoding": "base64"},
+                )
+                entries.append({"path": path, "mode": "100644", "type": "blob", "sha": b["sha"]})
+                await asyncio.sleep(0.8)
+        for path in deletes:
+            entries.append({"path": path, "mode": "100644", "type": "blob", "sha": None})  # null sha = delete
+
+        tree = await self._req(
+            "POST", f"/repos/{full}/git/trees", json={"base_tree": commit["tree"]["sha"], "tree": entries}
+        )
+        new = await self._req(
+            "POST", f"/repos/{full}/git/commits", json={"message": message, "tree": tree["sha"], "parents": [head]}
         )
         await self._req("PATCH", f"/repos/{full}/git/refs/heads/{quote(branch)}", json={"sha": new["sha"]})
         return new

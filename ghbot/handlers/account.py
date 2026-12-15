@@ -6,13 +6,13 @@ from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
-import storage
-from core import (ADMINS, B, CTX, LANG, LANG_PROMPT, Kb, acting_owner, ask, ctx, err_text, esc, lang_kb,
-                  need_gh, on_input, safe_send, show, tf, wl)
-from github_api import GitHub
-from i18n import LANGS, tr
-from logger import tlog, who
-from emoji import e
+from ghbot import storage
+from ghbot.core import (ADMINS, B, CTX, LANG, LANG_PROMPT, Kb, acting_owner, ask, ctx, err_text, esc, lang_kb,
+                  need_gh, on_input, safe_send, show, tf)
+from ghbot.github_api import GitHub
+from ghbot.i18n import LANGS, tr
+from ghbot.logger import tlog, who
+from ghbot.emoji import e
 
 router = Router()
 
@@ -101,7 +101,7 @@ async def cb_lang(c: CallbackQuery, state: FSMContext):
 async def cb_help(c: CallbackQuery):
     await c.answer()
     t = tf(c)
-    await show(c, t("help.text"), Kb().row(B(t("btn.home"), "home")))
+    await show(c, t("help.text") + "\n\n" + t("help.ai"), Kb().row(B(t("btn.home"), "home")))
 
 
 # ------------------------------------------------------------------ token login / logout

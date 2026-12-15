@@ -1,15 +1,54 @@
 {
   "name": "github-manager-bot",
-  "description": "Telegram GitHub manager: multi-user, 4 languages, notifications, admin panel, logger",
+  "description": "Telegram GitHub manager: AI agent + commands, multi-user, 4 languages, notifications, admin panel",
   "env": {
-    "BOT_TOKEN": {"description": "Token from @BotFather"},
-    "ADMIN_IDS": {"description": "Owner Telegram user id(s)"},
-    "MONGODB_URI": {"description": "MongoDB Atlas connection string"},
-    "MONGODB_DB": {"value": "ghbot"},
-    "ENCRYPTION_KEY": {"description": "Fernet key (never change)"},
-    "LOG_CHAT_ID": {"description": "Optional logger group id", "required": false},
-    "NOTIFY_INTERVAL": {"value": "120"},
-    "BUTTON_ICONS": {"value": "1"}
+    "BOT_TOKEN": {
+      "description": "Token from @BotFather"
+    },
+    "ADMIN_IDS": {
+      "description": "Owner Telegram user id(s)"
+    },
+    "MONGODB_URI": {
+      "description": "MongoDB Atlas connection string"
+    },
+    "MONGODB_DB": {
+      "value": "ghbot"
+    },
+    "ENCRYPTION_KEY": {
+      "description": "Fernet key (never change)"
+    },
+    "LOG_CHAT_ID": {
+      "description": "Optional logger group id",
+      "required": false
+    },
+    "NOTIFY_INTERVAL": {
+      "value": "120"
+    },
+    "BUTTON_ICONS": {
+      "value": "1"
+    },
+    "AI_API_KEY": {
+      "description": "Optional: key of an OpenAI-compatible API (enables the AI agent)",
+      "required": false
+    },
+    "AI_MODEL": {
+      "description": "Optional: model name that supports tool calling",
+      "required": false
+    },
+    "AI_BASE_URL": {
+      "value": "https://api.openai.com/v1"
+    },
+    "AI_DAILY_LIMIT": {
+      "value": "20"
+    },
+    "AI_CONFIRM": {
+      "value": "auto"
+    }
   },
-  "formation": {"worker": {"quantity": 1, "size": "basic"}}
+  "formation": {
+    "worker": {
+      "quantity": 1,
+      "size": "basic"
+    }
+  }
 }

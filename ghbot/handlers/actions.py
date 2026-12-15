@@ -3,9 +3,9 @@ from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery
 
-from core import B, Kb, ctx, err_text, esc, fdate, list_item, need_gh, paged, show, tf, trunc, wl
-from emoji import e
-from logger import tlog
+from ghbot.core import B, Kb, ctx, err_text, esc, fdate, list_item, need_gh, paged, show, tf, trunc, wl
+from ghbot.emoji import e
+from ghbot.logger import tlog
 
 router = Router()
 
