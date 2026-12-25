@@ -16,6 +16,7 @@ from ghbot.agent.cmdspec import SPECS, Usage
 from ghbot.agent.render import render
 from ghbot.core import B, Kb, ctx, esc, show, tf, wl
 from ghbot.emoji import e
+from ghbot.handlers.account import send_help_video
 from ghbot.handlers.agent import make_tctx, run_agent
 from ghbot.handlers.ai_common import to_html
 from ghbot.logger import tlog
@@ -88,4 +89,5 @@ async def cmd_ai(m: Message, command: CommandObject, state: FSMContext):
 async def cmd_help(m: Message, state: FSMContext):
     await state.clear()
     t = tf(m)
+    await send_help_video(m)
     await show(m, t("help.text") + "\n\n" + t("help.ai"), Kb().row(B(t("btn.home"), "home")))

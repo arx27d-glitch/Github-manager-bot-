@@ -1,10 +1,13 @@
 """Start, home menu, language, GitHub token login, account settings, co-admins (delegates)."""
 import asyncio
+import logging
+import os
+from pathlib import Path
 
 from aiogram import Bot, F, Router
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, FSInputFile, Message
 
 from ghbot import storage
 from ghbot.core import (ADMINS, B, CTX, LANG, LANG_PROMPT, Kb, acting_owner, ask, ctx, err_text, esc, lang_kb,
@@ -15,6 +18,21 @@ from ghbot.logger import tlog, who
 from ghbot.emoji import e
 
 router = Router()
+
+HELP_VIDEO = Path(__file__).resolve().parents[2] / "help_video.mp4"  # repo root
+_video_id = None  # Telegram file_id, so the video is uploaded only once per run
+
+
+async def send_help_video(msg: Message):
+    global _video_id
+    if not HELP_VIDEO.is_file():
+        return
+    try:
+        sent = await msg.answer_video(_video_id or FSInputFile(HELP_VIDEO))
+        if sent.video:
+            _video_id = sent.video.file_id
+    except Exception as ex:  # help text must still work if the video fails
+        logging.warning("Help video not sent: %s", ex)
 
 
 # ------------------------------------------------------------------ home
@@ -48,6 +66,8 @@ async def home(ev):
     kb.row(B(t("btn.help"), "help", "bulb"), B(t("btn.language"), "langm", "globe"))
     if uid in ADMINS:
         kb.row(B(t("btn.admin"), "ad", "crown"))
+    links = (("👑 Owner", "OWNER_URL"), ("💬 Support", "SUPPORT_URL"), ("📢 Updates", "UPDATE_URL"))
+    kb.row(*[B(name, url=os.getenv(var)) for name, var in links if os.getenv(var)])
     await show(ev, text, kb)
 
 
@@ -101,7 +121,9 @@ async def cb_lang(c: CallbackQuery, state: FSMContext):
 async def cb_help(c: CallbackQuery):
     await c.answer()
     t = tf(c)
-    await show(c, t("help.text") + "\n\n" + t("help.ai"), Kb().row(B(t("btn.home"), "home")))
+    await send_help_video(c.message)
+    await show(c, t("help.text") + "\n\n" + t("help.ai"), Kb().row(B(t("btn.home"), "home")),
+               new=HELP_VIDEO.is_file())
 
 
 # ------------------------------------------------------------------ token login / logout
